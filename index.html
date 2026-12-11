@@ -1,0 +1,2388 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Meine Medikamente – Prototyp 0.2</title>
+<link rel="manifest" href="manifest.webmanifest" />
+<link rel="icon" href="icon.svg" type="image/svg+xml" />
+<script crossorigin src="https://unpkg.com/react@18.3.1/umd/react.production.min.js"></script>
+<script crossorigin src="https://unpkg.com/react-dom@18.3.1/umd/react-dom.production.min.js"></script>
+<script src="https://cdn.tailwindcss.com"></script>
+<script src="https://unpkg.com/@babel/standalone@7.24.7/babel.min.js"></script>
+<style>
+  body { font-family: system-ui, -apple-system, sans-serif; margin: 0; }
+  #fehler { display: none; padding: 16px; color: #b91c1c; background: #fef2f2; font-size: 13px; white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<div id="fehler"></div>
+<script>
+  window.addEventListener("error", function (e) {
+    var f = document.getElementById("fehler");
+    f.style.display = "block";
+    f.textContent = "Fehler: " + (e.message || e.error) +
+      "\nDatei/Zeile: " + (e.filename || "?") + " : " + (e.lineno || "?");
+  });
+  if (typeof React === "undefined" || typeof Babel === "undefined") {
+    var f = document.getElementById("fehler");
+    f.style.display = "block";
+    f.textContent = "Die Bausteine konnten nicht geladen werden. Bitte Internetverbindung prüfen und die Seite neu laden.";
+  }
+</script>
+<script>
+  Babel.registerPreset("tsx", {
+    presets: [
+      [Babel.availablePresets["typescript"], { isTSX: true, allExtensions: true }],
+      [Babel.availablePresets["react"], { runtime: "classic" }]
+    ]
+  });
+</script>
+<script type="text/babel" data-presets="tsx">
+const { useState, useEffect, useMemo, useRef } = React;
+
+const uuidv4 = (): string =>
+  (globalThis as any).crypto?.randomUUID?.() ?? "id-" + Math.random().toString(36).slice(2);
+
+const cn = (...c: (string | false | undefined | null)[]) => c.filter(Boolean).join(" ");
+
+// ---------- Mini-Bausteine (Eigenbau statt Bibliothek) ----------
+
+type BadgeProps = React.HTMLAttributes<HTMLSpanElement> & { variant?: string };
+
+function Badge({ variant = "default", className, ...rest }: BadgeProps) {
+  return (
+    <span
+      className={cn(
+        "inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-medium",
+        variant === "outline"
+          ? "border border-slate-300 text-slate-700"
+          : "bg-slate-900 text-white",
+        className
+      )}
+      {...rest}
+    />
+  );
+}
+
+type ButtonProps = React.ButtonHTMLAttributes<HTMLButtonElement> & {
+  variant?: string;
+  size?: string;
+};
+
+function Button({ variant = "default", size = "default", className, ...rest }: ButtonProps) {
+  return (
+    <button
+      className={cn(
+        "inline-flex items-center justify-center gap-1 rounded-lg font-medium transition disabled:pointer-events-none disabled:opacity-50",
+        size === "sm" ? "px-2.5 py-1 text-xs" : "px-4 py-2 text-sm",
+        variant === "outline"
+          ? "border border-slate-300 bg-white text-slate-700 hover:bg-slate-100"
+          : "bg-slate-900 text-white hover:bg-slate-800",
+        className
+      )}
+      {...rest}
+    />
+  );
+}
+
+function Card(props: React.HTMLAttributes<HTMLDivElement>) {
+  const { className, ...rest } = props;
+  return <div className={cn("rounded-xl border border-slate-200 bg-white shadow-sm", className)} {...rest} />;
+}
+function CardHeader(props: React.HTMLAttributes<HTMLDivElement>) {
+  const { className, ...rest } = props;
+  return <div className={cn("flex flex-col space-y-1.5 p-4", className)} {...rest} />;
+}
+function CardTitle(props: React.HTMLAttributes<HTMLHeadingElement>) {
+  const { className, ...rest } = props;
+  return <h3 className={cn("font-semibold leading-none tracking-tight", className)} {...rest} />;
+}
+function CardContent(props: React.HTMLAttributes<HTMLDivElement>) {
+  const { className, ...rest } = props;
+  return <div className={cn("p-4", className)} {...rest} />;
+}
+
+function Input(props: React.InputHTMLAttributes<HTMLInputElement>) {
+  const { className, ...rest } = props;
+  return (
+    <input
+      className={cn(
+        "flex h-9 w-full rounded-lg border border-slate-300 bg-white px-3 py-1 text-sm shadow-sm outline-none focus:border-slate-500 focus:ring-1 focus:ring-slate-500",
+        className
+      )}
+      {...rest}
+    />
+  );
+}
+
+function Label(props: React.LabelHTMLAttributes<HTMLLabelElement>) {
+  const { className, ...rest } = props;
+  return <label className={cn("block text-sm font-medium text-slate-700", className)} {...rest} />;
+}
+
+// ---- Dialog ----
+
+type DialogCtxT = { offen: boolean; oeffnen: () => void; schliessen: () => void };
+const DialogCtx = React.createContext<DialogCtxT>({ offen: false, oeffnen: () => {}, schliessen: () => {} });
+
+function Dialog({ children }: { children: React.ReactNode }) {
+  const [offen, setOffen] = useState(false);
+  const oeffnen = () => setOffen(true);
+  const schliessen = () => setOffen(false);
+  return <DialogCtx.Provider value={{ offen, oeffnen, schliessen }}>{children}</DialogCtx.Provider>;
+}
+
+function DialogTrigger(props: { children?: React.ReactElement }) {
+  const { children } = props;
+  const { oeffnen } = React.useContext(DialogCtx);
+  if (!children) return null;
+  return React.cloneElement(children as any, { onClick: oeffnen });
+}
+
+function DialogContent(props: React.HTMLAttributes<HTMLDivElement>) {
+  const { className, ...rest } = props;
+  const { offen, schliessen } = React.useContext(DialogCtx);
+  if (!offen) return null;
+  return (
+    <div className="fixed inset-0 z-50" onClick={schliessen}>
+      <div className="absolute inset-0 bg-black/50" />
+      <div
+        className={cn(
+          "absolute left-1/2 top-1/2 max-h-[80vh] w-[92vw] max-w-lg -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-xl border border-slate-200 bg-white p-4 shadow-lg",
+          className
+        )}
+        onClick={(e: any) => e.stopPropagation()}
+        {...rest}
+      />
+    </div>
+  );
+}
+
+function DialogHeader(props: React.HTMLAttributes<HTMLDivElement>) {
+  const { className, ...rest } = props;
+  return <div className={cn("mb-2 space-y-1", className)} {...rest} />;
+}
+function DialogTitle(props: React.HTMLAttributes<HTMLHeadingElement>) {
+  const { className, ...rest } = props;
+  return <h2 className={cn("text-base font-semibold", className)} {...rest} />;
+}
+
+// ---- Select ----
+
+type SelectCtxT = {
+  value: string;
+  onValueChange: (v: string) => void;
+  offen: boolean;
+  toggle: () => void;
+  labelFuer: (v: string) => string;
+  registrieren: (v: string, label: string) => void;
+};
+
+const SelectCtx = React.createContext<SelectCtxT>({
+  value: "",
+  onValueChange: () => {},
+  offen: false,
+  toggle: () => {},
+  labelFuer: () => "",
+  registrieren: () => {},
+});
+
+function Select(props: { value: string; onValueChange: (v: string) => void; children: React.ReactNode }) {
+  const { value, onValueChange, children } = props;
+  const [offen, setOffen] = useState(false);
+  const [labels, setLabels] = useState<Record<string, string>>({});
+  const registrieren = (v: string, label: string) =>
+    setLabels((cur: Record<string, string>) => (cur[v] ? cur : { ...cur, [v]: label }));
+  const labelFuer = (v: string) => labels[v] ?? v;
+  return (
+    <SelectCtx.Provider
+      value={{
+        value,
+        onValueChange: (v: string) => {
+          onValueChange(v);
+          setOffen(false);
+        },
+        offen,
+        toggle: () => setOffen((o: boolean) => !o),
+        labelFuer,
+        registrieren,
+      }}
+    >
+      <div className="relative inline-block w-full">{children}</div>
+    </SelectCtx.Provider>
+  );
+}
+
+function SelectTrigger(props: React.HTMLAttributes<HTMLDivElement>) {
+  const { className, ...rest } = props;
+  const { toggle } = React.useContext(SelectCtx);
+  return (
+    <div
+      className={cn(
+        "flex h-9 w-full cursor-pointer items-center justify-between rounded-lg border border-slate-300 bg-white px-3 text-sm shadow-sm",
+        className
+      )}
+      onClick={(e: any) => {
+        e.stopPropagation();
+        toggle();
+      }}
+      {...rest}
+    />
+  );
+}
+
+function SelectValue(props: { placeholder?: string }) {
+  const { value, labelFuer } = React.useContext(SelectCtx);
+  return <span className="truncate">{value ? labelFuer(value) : (props.placeholder ?? "wählen…")}</span>;
+}
+
+function SelectContent(props: { children: React.ReactNode }) {
+  const { offen } = React.useContext(SelectCtx);
+  if (!offen) return null;
+  return (
+    <div className="absolute z-30 mt-1 max-h-60 w-full overflow-auto rounded-lg border border-slate-200 bg-white p-1 shadow-lg">
+      {props.children}
+    </div>
+  );
+}
+
+function SelectItem(props: { value: string; children: React.ReactNode }) {
+  const { value, children } = props;
+  const { onValueChange, registrieren, value: aktuell } = React.useContext(SelectCtx);
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const t = ref.current?.textContent ?? "";
+    if (t) registrieren(value, t.trim());
+  }, []);
+  return (
+    <div
+      ref={ref}
+      className={cn(
+        "cursor-pointer rounded px-2 py-1.5 text-sm hover:bg-slate-100",
+        aktuell === value && "bg-slate-100 font-medium"
+      )}
+      onClick={(e: any) => {
+        e.stopPropagation();
+        onValueChange(value);
+      }}
+    >
+      {children}
+    </div>
+  );
+}
+
+// ---- Table ----
+
+function Table(props: React.TableHTMLAttributes<HTMLTableElement>) {
+  const { className, ...rest } = props;
+  return <table className={cn("w-full caption-bottom text-sm", className)} {...rest} />;
+}
+function TableHeader(props: React.HTMLAttributes<HTMLTableSectionElement>) {
+  const { className, ...rest } = props;
+  return <thead className={cn("[&_tr]:border-b", className)} {...rest} />;
+}
+function TableBody(props: React.HTMLAttributes<HTMLTableSectionElement>) {
+  const { className, ...rest } = props;
+  return <tbody className={cn("[&_tr:last-child]:border-0", className)} {...rest} />;
+}
+function TableRow(props: React.HTMLAttributes<HTMLTableRowElement>) {
+  const { className, ...rest } = props;
+  return <tr className={cn("border-b border-slate-200 transition-colors", className)} {...rest} />;
+}
+function TableHead(props: React.ThHTMLAttributes<HTMLTableCellElement>) {
+  const { className, ...rest } = props;
+  return <th className={cn("h-10 px-2 text-left align-middle font-medium text-slate-500", className)} {...rest} />;
+}
+function TableCell(props: React.TdHTMLAttributes<HTMLTableCellElement>) {
+  const { className, ...rest } = props;
+  return <td className={cn("p-2 align-middle", className)} {...rest} />;
+}
+
+// ---- Mini-Router (ersetzt react-router-dom) ----
+
+type RouterCtxT = { pfad: string; navigieren: (p: string) => void };
+const RouterCtx = React.createContext<RouterCtxT>({ pfad: "/heute", navigieren: () => {} });
+
+function MemoryRouter(props: { initialEntries?: string[]; children: React.ReactNode }) {
+  const start = props.initialEntries && props.initialEntries[0] ? props.initialEntries[0] : "/heute";
+  const [pfad, setPfad] = useState(start);
+  const ctx = useMemo(() => ({ pfad, navigieren: setPfad }), [pfad]);
+  return <RouterCtx.Provider value={ctx}>{props.children}</RouterCtx.Provider>;
+}
+
+function NavLink(props: any) {
+  const { to, className, children, onClick, ...rest } = props;
+  const { pfad, navigieren } = React.useContext(RouterCtx);
+  const aktiv = pfad === to;
+  const cls = typeof className === "function" ? className({ isActive: aktiv }) : className;
+  return (
+    <a
+      href={to}
+      className={cls}
+      onClick={(e: any) => {
+        e.preventDefault();
+        if (onClick) onClick(e);
+        navigieren(to);
+      }}
+      {...rest}
+    >
+      {children}
+    </a>
+  );
+}
+
+function Route(_props: any) {
+  return null;
+}
+
+function Routes(props: { children: React.ReactNode }) {
+  const { pfad } = React.useContext(RouterCtx);
+  const kinder = React.Children.toArray(props.children).filter(
+    (k: any) => k && k.props && k.props.path === pfad
+  );
+  return kinder.length ? (kinder[0] as any).props.element : null;
+}
+// ---------- Datenmodell (Kern) ----------
+
+type Typ = "Dauer" | "Bedarf" | "Befristet";
+
+interface Medikament {
+  id: string;
+  name: string;
+  wirkstoff: string;
+  darreichungsform: string;
+  staerke: string;
+  hinweis: string;
+  typ: Typ;
+  zeiten: string[]; // Uhrzeiten, leer bei Bedarf
+  maxProTag: number | null;
+  bestand: number;
+  packungsgroesse: number; // Stück pro Packung
+  packungstyp?: "N1" | "N2" | "N3" | "Sonstige"; // normierte Packungsgröße
+  warnschwelle: number;
+  // Optische Erkennungsmerkmale (Orientierung am Blister)
+  form: "rund" | "oval" | "lang" | "kapselform" | "";
+  farbe: string; // CSS-Farbe
+  praegung: string; // Aufdruck auf der Tablette
+  bruchrille?: "keine" | "einfach" | "kreuz"; // Teilbarkeits-Kerbe
+  pzn?: string; // Pharmazentralnummer (per Strichcode-Scan erkannt)
+  bibliothek?: boolean; // aus der eigenen Scan-Bibliothek übernommen
+  abgesetzt?: boolean; // nicht mehr aktiv: erscheint nicht im Plan, Geschichte bleibt
+}
+
+// Eigene Beobachtungen (z. B. verträgliche oder unerwünschte Wirkungen), datiert pro Medikament
+interface Beobachtung {
+  id: string;
+  medikamentId: string;
+  datum: string; // ISO
+  text: string;
+}
+
+// PZN aus gescanntem Code erkennen
+function pznAusCode(raw: string): string | null {
+  const c = raw.trim();
+  // Code 128 auf PZN-Packungen: "PZN-1234567"
+  const m1 = c.match(/^PZN-?(\d{6,9})$/i);
+  if (m1) return m1[1];
+  // GS1 Data-Matrix: GTIN beginnt mit 403 + PZN (7 Stellen) + Prüfziffer
+  const m2 = c.match(/\(01\)(\d{14})/);
+  if (m2 && m2[1].startsWith("403")) return m2[1].slice(3, 10);
+  // nackte 8-stellige PZN mit Prüfziffer
+  if (/^\d{8}$/.test(c)) return c.slice(0, -1);
+  return null;
+}
+
+interface Einnahme {
+  id: string;
+  medikamentId: string;
+  datum: string; // ISO: YYYY-MM-DD
+  zeit: string;
+  status: "bestaetigt" | "nachgetragen" | "versaeumt";
+  menge?: number; // Stück pro Einnahme, Standard 1
+}
+
+function heuteISO(): string {
+  const d = new Date();
+  return [
+    d.getFullYear(),
+    String(d.getMonth() + 1).padStart(2, "0"),
+    String(d.getDate()).padStart(2, "0"),
+  ].join("-");
+}
+
+function letzteTage(n: number): string[] {
+  const out: string[] = [];
+  const d = new Date();
+  for (let i = n - 1; i >= 0; i--) {
+    const c = new Date(d);
+    c.setDate(d.getDate() - i);
+    out.push(
+      [c.getFullYear(), String(c.getMonth() + 1).padStart(2, "0"), String(c.getDate()).padStart(2, "0")].join("-")
+    );
+  }
+  return out;
+}
+
+// Demodaten: typische Mischung aus Dauer-, Bedarfs- und Selbstversorgungs-Medikation
+const seedMedikamente: Medikament[] = [
+  {
+    id: uuidv4(),
+    name: "Ramipril",
+    wirkstoff: "Ramipril",
+    darreichungsform: "Tablette",
+    staerke: "5 mg",
+    hinweis: "morgens zum Frühstück",
+    typ: "Dauer",
+    zeiten: ["08:00"],
+    maxProTag: null,
+    bestand: 34,
+    packungsgroesse: 100,
+    warnschwelle: 10,
+    form: "rund",
+    farbe: "#e2e8f0",
+    praegung: "",
+  },
+  {
+    id: uuidv4(),
+    name: "Metformin",
+    wirkstoff: "Metforminhydrochlorid",
+    darreichungsform: "Tablette",
+    staerke: "500 mg",
+    hinweis: "zu den Mahlzeiten",
+    typ: "Dauer",
+    zeiten: ["08:00", "13:00", "19:00"],
+    maxProTag: null,
+    bestand: 24,
+    bruchrille: "einfach",
+    packungsgroesse: 90,
+    warnschwelle: 15,
+    form: "oval",
+    farbe: "#f5f5dc",
+    praegung: "",
+  },
+  {
+    id: uuidv4(),
+    name: "Vitamin D3",
+    wirkstoff: "Cholecalciferol",
+    darreichungsform: "Tablette",
+    staerke: "1000 I.E.",
+    hinweis: "Selbstversorgung (Winter), zu einer Mahlzeit",
+    typ: "Dauer",
+    zeiten: ["08:00"],
+    maxProTag: null,
+    bestand: 42,
+    packungsgroesse: 90,
+    warnschwelle: 10,
+    form: "rund",
+    farbe: "#fde68a",
+    praegung: "",
+  },
+  {
+    id: uuidv4(),
+    name: "Cetirizin",
+    wirkstoff: "Cetirizindihydrochlorid",
+    darreichungsform: "Tablette",
+    staerke: "10 mg",
+    hinweis: "bei Allergiesymptomen, möglichst nicht am Abend",
+    typ: "Bedarf",
+    zeiten: [],
+    maxProTag: 1,
+    bestand: 8,
+    packungsgroesse: 20,
+    warnschwelle: 5,
+    form: "oval",
+    farbe: "#ffffff",
+    praegung: "c10",
+  },
+  {
+    id: uuidv4(),
+    name: "Glyceroltrinitrat",
+    wirkstoff: "Glyceroltrinitrat",
+    darreichungsform: "Schmelztablette",
+    staerke: "0,8 mg",
+    hinweis: "bei akutem Anfall unter die Zunge",
+    typ: "Bedarf",
+    zeiten: [],
+    maxProTag: 3,
+    bestand: 6,
+    packungsgroesse: 20,
+    warnschwelle: 6,
+    form: "rund",
+    farbe: "#f8fafc",
+    praegung: "GT 0.8",
+  },
+];
+
+// ---------- Hilfsfunktionen ----------
+
+function heuteSchedule(meds: Medikament[]): { zeit: string; items: Medikament[] }[] {
+  const slots: { zeit: string; items: Medikament[] }[] = [];
+  for (const m of meds) {
+    if (m.abgesetzt) continue;
+    for (const z of m.zeiten) {
+      let slot = slots.find((s) => s.zeit === z);
+      if (!slot) {
+        slot = { zeit: z, items: [] };
+        slots.push(slot);
+      }
+      slot.items.push(m);
+    }
+  }
+  return slots.sort((a, b) => a.zeit.localeCompare(b.zeit));
+}
+
+// ---------- Zentrales Wörterbuch ----------
+// Alle sichtbaren Zustands- und Bedienworte der App stehen hier an EINER Stelle.
+// Für eine Übersetzung in eine andere Sprache nur dieses Objekt ändern.
+
+const WORTE = {
+  zustand: {
+    offen: "offen",
+    eingenommen: "eingenommen ✓",
+    nachgeholt: "nachgeholt",
+    wiederOffen: "wieder offen ↺",
+    zukunft: "–",
+  },
+  aktionen: {
+    dochEingenommen: "Doch eingenommen",
+    alleEingenommen: "→ alle eingenommen ✓",
+    nachtragen: "Als eingenommen nachholen",
+  },
+  erklaerungen: {
+    plan:
+      'Der Tagesplan aus allen Medikamenten. "offen" heißt: noch nicht eingenommen – antippen trägt die Einnahme ein und der Bestand reduziert sich automatisch. "eingenommen ✓" heißt: eingenommen. Versehentlich eingetragen? Grün antippen (↺), dann ist die Einnahme wieder offen.',
+    kalendarium:
+      'Kalendarium der letzten 7 Tage. Grün = eingenommen, blau = nachgeholt (später eingetragen), rot = offen (noch nicht eingenommen), grau = liegt noch in der Zukunft. Offene Einträge können hier nachgeholt werden ("Doch eingenommen"). Falsch eingetragen? Grün oder blau antippen (↺), dann ist der Eintrag wieder offen. Ist der Bildschirm schmal, lässt sich die Woche seitlich wischen (← →).',
+    gesternKarte:
+      'Eingenommen, aber noch nicht eingetragen? Hier festhalten – der Eintrag wird dann als "nachgeholt" gekennzeichnet.',
+  },
+  hinweise: {
+    widerrufen: "Falsch eingetragen? Antippen macht die Einnahme wieder offen. Der Bestand wird erhöht.",
+    eintragen: "Antippen trägt ein: Diese Tablette wurde jetzt eingenommen.",
+  },
+};
+
+// ---------- Einnahmezeit normalisieren ----------
+// Nimmt menschliche Schreibweisen an ("2000", "20,00", "20-20", "20.00", "8")
+// und gibt "HH:MM" zurück, oder null, wenn es keine gültige Uhrzeit ist.
+
+function normalisiereZeit(roh: string): string | null {
+  const ziffern = roh.replace(/[^0-9]/g, "");
+  if (!ziffern) return null;
+  let h: number;
+  let min: number;
+  if (ziffern.length >= 4) {
+    h = Number(ziffern.slice(0, 2));
+    min = Number(ziffern.slice(2, 4));
+  } else if (ziffern.length === 3) {
+    h = Number(ziffern.slice(0, 1));
+    min = Number(ziffern.slice(1, 3));
+  } else if (ziffern.length === 2) {
+    h = Number(ziffern);
+    min = 0;
+  } else {
+    h = Number(ziffern);
+    min = 0;
+  }
+  if (isNaN(h) || isNaN(min) || h > 23 || min > 59) return null;
+  return String(h).padStart(2, "0") + ":" + String(min).padStart(2, "0");
+}
+
+// ---------- Optische Vorschau der Tablette ----------
+
+function TablettenIcon({ m }: { m: Medikament }) {
+  const shapes: Record<string, { rx: number; w: number; h: number }> = {
+    rund: { rx: 12, w: 24, h: 24 },
+    oval: { rx: 11, w: 26, h: 22 },
+    lang: { rx: 9, w: 32, h: 18 },
+    kapselform: { rx: 9, w: 32, h: 18 },
+  };
+  if (!m.form) return null;
+  const s = shapes[m.form] ?? shapes.rund;
+  const fuellung = m.farbe || "#e2e8f0"; // Platzhalter-Grau, solange keine Farbe gewählt
+  return (
+    <svg width={s.w + 4} height={s.h + 4} viewBox={`0 0 ${s.w + 4} ${s.h + 4}`} aria-label={`${m.form}, ${fuellung}`}>
+      <rect
+        x={2}
+        y={2}
+        width={s.w}
+        height={s.h}
+        rx={s.rx}
+        fill={fuellung}
+        stroke="#475569"
+        strokeWidth={1.5}
+      />
+      {/* Bruchrille: deutliche, durchgezogene Kerbe */}
+      {m.bruchrille === "einfach" && (
+        <line
+          x1={2}
+          y1={(s.h + 4) / 2}
+          x2={s.w + 2}
+          y2={(s.h + 4) / 2}
+          stroke="#334155"
+          strokeWidth={2}
+        />
+      )}
+      {m.bruchrille === "kreuz" && (
+        <g stroke="#334155" strokeWidth={2}>
+          <line x1={2} y1={(s.h + 4) / 2} x2={s.w + 2} y2={(s.h + 4) / 2} />
+          <line x1={(s.w + 4) / 2} y1={2} x2={(s.w + 4) / 2} y2={s.h + 2} />
+        </g>
+      )}
+      {m.praegung && (
+        <text
+          x={(s.w + 4) / 2}
+          y={(s.h + 4) / 2 + 2}
+          textAnchor="middle"
+          fontSize={7}
+          fill="#64748b"
+        >
+          {m.praegung.length > 4 ? m.praegung.slice(0, 4) : m.praegung}
+        </text>
+      )}
+    </svg>
+  );
+}
+
+// ---------- Ansicht: Heute ----------
+
+function Heute({
+  medikamente,
+  einnahmen,
+  bestaetigen,
+  widerrufen,
+  bedarfEinnahme,
+}: {
+  medikamente: Medikament[];
+  einnahmen: Einnahme[];
+  bestaetigen: (medikamentId: string, zeit: string, datum?: string, status?: Einnahme["status"]) => void;
+  widerrufen: (medikamentId: string, zeit: string, datum: string) => void;
+  bedarfEinnahme: (m: Medikament, menge: number, zeit?: string) => void;
+}) {
+  const heute = heuteISO();
+  const schedule = heuteSchedule(medikamente);
+  const bedarfMeds = medikamente.filter((m) => m.typ === "Bedarf" && !m.abgesetzt);
+  const [bedarfAuf, setBedarfAuf] = useState(false);
+  const [mengen, setMengen] = useState<Record<string, string>>({});
+  const [zeiten, setZeiten] = useState<Record<string, string>>({});
+  const [bedarfHinweis, setBedarfHinweis] = useState<string | null>(null);
+  const statusVon = (mId: string, zeit: string) =>
+    einnahmen.find((e) => e.medikamentId === mId && e.zeit === zeit && e.datum === heute);
+
+  // Gestern offen gebliebene Einnahmen (nicht bestätigt und nicht nachgetragen)
+  const gestern = (() => {
+    const g = new Date();
+    g.setDate(g.getDate() - 1);
+    return [g.getFullYear(), String(g.getMonth() + 1).padStart(2, "0"), String(g.getDate()).padStart(2, "0")].join("-");
+  })();
+  const gesternOffen = medikamente
+    .filter((m) => !m.abgesetzt)
+    .flatMap((m) =>
+      m.zeiten.map((z) => {
+        const vorhanden = einnahmen.find(
+          (e) => e.medikamentId === m.id && e.datum === gestern && e.zeit === z
+        );
+        return vorhanden ? null : { med: m, zeit: z };
+      })
+    )
+    .filter((x): x is { med: Medikament; zeit: string } => x !== null);
+
+  return (
+    <div className="space-y-4">
+      {gesternOffen.length > 0 && (
+        <Card className="border-amber-300 bg-amber-50">
+          <CardHeader className="pb-2">
+            <CardTitle className="text-base">Gestern offen geblieben</CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-2">
+            <p className="text-xs text-slate-600">{WORTE.erklaerungen.gesternKarte}</p>
+            {gesternOffen.map(({ med, zeit }) => (
+              <div
+                key={med.id + zeit}
+                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-white p-3"
+              >
+                <div className="flex items-center gap-3">
+                  <TablettenIcon m={med} />
+                  <div>
+                    <div className="font-medium">
+                      {med.name} <span className="text-slate-500">{med.staerke}</span>
+                    </div>
+                    <div className="text-xs text-slate-500">gestern, {zeit} Uhr</div>
+                  </div>
+                </div>
+                <div className="flex gap-2">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => bestaetigen(med.id, zeit, gestern, "nachgetragen")}
+                  >
+                    {WORTE.aktionen.dochEingenommen}
+                  </Button>
+                </div>
+              </div>
+            ))}
+          </CardContent>
+        </Card>
+      )}
+      <p className="text-sm text-slate-600">{WORTE.erklaerungen.plan}</p>
+      {schedule.length === 0 && (
+        <Card>
+          <CardContent className="p-6 text-sm text-slate-500">
+            Noch keine Medikamente mit festen Einnahmezeiten erfasst.
+          </CardContent>
+        </Card>
+      )}
+      {schedule.map((slot) => (
+        <Card key={slot.zeit}>
+          <CardHeader className="flex-row items-center justify-between space-y-0 pb-2">
+            <CardTitle className="flex items-center gap-2 text-base">
+              {slot.zeit} Uhr
+            </CardTitle>
+            {slot.items.length > 1 && (
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={slot.items.every((m) => statusVon(m.id, slot.zeit))}
+                onClick={() => {
+                  for (const m of slot.items) {
+                    bestaetigen(m.id, slot.zeit);
+                  }
+                }}
+              >
+                {WORTE.aktionen.alleEingenommen}
+              </Button>
+            )}
+          </CardHeader>
+          <CardContent className="space-y-2">
+            {slot.items.map((m) => {
+              const st = statusVon(m.id, slot.zeit);
+              return (
+                <div
+                  key={m.id}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border p-3"
+                  style={{
+                    borderColor: st?.status === "bestaetigt" ? "#16a34a" : "#e2e8f0",
+                    background: st?.status === "bestaetigt" ? "#f0fdf4" : undefined,
+                  }}
+                >
+                  <div className="flex items-center gap-3">
+                    <TablettenIcon m={m} />
+                    <div>
+                      <div className="font-medium">
+                        {m.name} <span className="text-slate-500">{m.staerke}</span>
+                      </div>
+                      <div className="text-xs text-slate-500">
+                        {m.darreichungsform}
+                        {m.form ? ` · ${m.form}` : ""} · {m.hinweis}
+                      </div>
+                    </div>
+                  </div>
+                  {st ? (
+                    <button
+                      onClick={() => widerrufen(m.id, slot.zeit, heute)}
+                      title={WORTE.hinweise.widerrufen}
+                      className="group inline-flex items-center gap-1 rounded-full bg-green-100 px-2.5 py-1 text-xs font-medium text-green-800 transition hover:bg-red-100 hover:text-red-700"
+                    >
+                      <span className="group-hover:hidden">{WORTE.zustand.eingenommen}</span>
+                      <span className="hidden group-hover:inline">{WORTE.zustand.wiederOffen}</span>
+                    </button>
+                  ) : (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => bestaetigen(m.id, slot.zeit)}
+                      title={WORTE.hinweise.eintragen}
+                      className="border-slate-300 text-slate-600 hover:border-green-600 hover:bg-green-50 hover:text-green-800"
+                    >
+                      {WORTE.zustand.offen}
+                    </Button>
+                  )}
+                </div>
+              );
+            })}
+          </CardContent>
+        </Card>
+      ))}
+      {bedarfMeds.length > 0 && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="flex items-center justify-between text-base">
+              <span>Bei Bedarf (unregelmäßig)</span>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => setBedarfAuf(!bedarfAuf)}
+                title="Bereich auf- und zuklappen"
+              >
+                {bedarfAuf ? "zuklappen ✕" : "aufklappen ▾"}
+              </Button>
+            </CardTitle>
+          </CardHeader>
+          {bedarfAuf && (
+            <CardContent className="space-y-2">
+              <p className="text-xs text-slate-600">
+                Nicht regelmäßig einzunehmende Medikamente. Hier eintragen, wenn
+                du eines davon genommen hast – Zeitfeld leer lassen bedeutet
+                "jetzt", sonst die tatsächliche Uhrzeit eintragen (z. B. 14:30).
+                Menge eintragen, dann "eingenommen".
+              </p>
+              {bedarfHinweis && (
+                <p className="text-xs font-medium text-red-600">{bedarfHinweis}</p>
+              )}
+              {bedarfMeds.map((m) => {
+                const heuteStueck = einnahmen
+                  .filter((e) => e.medikamentId === m.id && e.datum === heute)
+                  .reduce((s: number, e: Einnahme) => s + (e.menge ?? 1), 0);
+                return (
+                  <div
+                    key={m.id}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white p-3"
+                  >
+                    <div className="flex items-center gap-3">
+                      <TablettenIcon m={m} />
+                      <div>
+                        <div className="font-medium">
+                          {m.name} <span className="text-slate-500">{m.staerke}</span>
+                        </div>
+                        <div className="text-xs text-slate-500">
+                          heute: {heuteStueck}× · Bestand: {m.bestand} Stück
+                        </div>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1">
+                      <input
+                        type="text"
+                        value={zeiten[m.id] ?? ""}
+                        onChange={(e: any) =>
+                          setZeiten((cur: Record<string, string>) => ({
+                            ...cur,
+                            [m.id]: e.target.value,
+                          }))
+                        }
+                        placeholder="jetzt"
+                        aria-label="Uhrzeit der Einnahme, leer lassen für jetzt"
+                        title="Leer lassen = jetzt. Sonst die Uhrzeit angeben, z. B. 14:30 (auch 1430 möglich)."
+                        className="h-8 w-20 rounded-lg border border-slate-300 bg-white px-2 text-sm"
+                      />
+                      <input
+                        type="number"
+                        min={1}
+                        max={10}
+                        value={mengen[m.id] ?? "1"}
+                        onChange={(e: any) =>
+                          setMengen((cur: Record<string, string>) => ({
+                            ...cur,
+                            [m.id]: e.target.value,
+                          }))
+                        }
+                        aria-label="Anzahl der eingenommenen Stück"
+                        className="h-8 w-14 rounded-lg border border-slate-300 px-2 text-sm"
+                      />
+                      <Button
+                        size="sm"
+                        onClick={() => {
+                          const roh = (zeiten[m.id] ?? "").trim();
+                          const menge = Math.max(1, Math.min(10, Number(mengen[m.id] ?? "1") || 1));
+                          if (!roh) {
+                            setBedarfHinweis(null);
+                            bedarfEinnahme(m, menge);
+                            return;
+                          }
+                          const n = normalisiereZeit(roh);
+                          if (!n) {
+                            setBedarfHinweis(
+                              `"${
+                                m.name
+                              }": "${roh}" ist keine Uhrzeit. Bitte im Format 14:30 angeben oder leer lassen (= jetzt).`
+                            );
+                            return;
+                          }
+                          setBedarfHinweis(null);
+                          bedarfEinnahme(m, menge, n);
+                        }}
+                        title="Diese Anzahl als eingenommen eintragen"
+                      >
+                        eingenommen
+                      </Button>
+                    </div>
+                  </div>
+                );
+              })}
+            </CardContent>
+          )}
+        </Card>
+      )}
+    </div>
+  );
+}
+
+// ---------- Ansicht: Verlauf / Kalendarium ----------
+
+function Verlauf({
+  medikamente,
+  einnahmen,
+  nachtragen,
+  widerrufen,
+  bedarfNachtragen,
+}: {
+  medikamente: Medikament[];
+  einnahmen: Einnahme[];
+  nachtragen: (medikamentId: string, zeit: string, datum: string) => void;
+  widerrufen: (medikamentId: string, zeit: string, datum: string) => void;
+  bedarfNachtragen: (medikamentId: string, datum: string, zeit: string, menge: number) => void;
+}) {
+  const [bedarfDetail, setBedarfDetail] = useState<string | null>(null);
+  const [bedarfZeit, setBedarfZeit] = useState("12:00");
+  const [bedarfMenge, setBedarfMenge] = useState("1");
+  const [bedarfHinweis, setBedarfHinweis] = useState<string | null>(null);
+  const tage = letzteTage(7);
+  const heute = heuteISO();
+  const jetzt = new Date();
+  const jetztHM = String(jetzt.getHours()).padStart(2, "0") + ":" + String(jetzt.getMinutes()).padStart(2, "0");
+
+  const planMeds = medikamente.filter((m) => m.zeiten.length > 0 && !m.abgesetzt);
+  const bedarfMeds = medikamente.filter((m) => m.typ === "Bedarf" && !m.abgesetzt);
+
+  const statusZelle = (m: Medikament, zeit: string, datum: string) => {
+    const e = einnahmen.find(
+      (x) => x.medikamentId === m.id && x.datum === datum && x.zeit === zeit
+    );
+    if (e) return { art: e.status, label: e.status === "nachgetragen" ? WORTE.zustand.nachgeholt : WORTE.zustand.eingenommen };
+    if (datum < heute || (datum === heute && zeit <= jetztHM)) return { art: "offen", label: WORTE.zustand.offen };
+    return { art: "zukunft", label: "–" };
+  };
+
+  const farbe: Record<string, string> = {
+    bestaetigt: "#f0fdf4",
+    nachgetragen: "#eff6ff",
+    offen: "#fef2f2",
+    zukunft: "#f8fafc",
+  };
+
+  const tagesname = (iso: string) => {
+    const d = new Date(iso + "T00:00:00");
+    return ["So", "Mo", "Di", "Mi", "Do", "Fr", "Sa"][d.getDay()];
+  };
+
+  return (
+    <div className="space-y-4">
+      <p className="text-sm text-slate-600">{WORTE.erklaerungen.kalendarium}</p>
+      {planMeds.length === 0 ? (
+        <Card>
+          <CardContent className="p-6 text-sm text-slate-500">
+            Noch keine Medikamente mit festen Einnahmezeiten erfasst.
+          </CardContent>
+        </Card>
+      ) : (
+        <Card>
+          <CardContent className="overflow-x-auto p-4">
+            <table className="w-full min-w-[560px] text-xs">
+              <thead>
+                <tr>
+                  <th className="p-2 text-left font-medium">Medikament / Zeit</th>
+                  {tage.map((t) => (
+                    <th key={t} className="p-2 text-center font-medium whitespace-nowrap">
+                      {tagesname(t)}
+                      <br />
+                      {t.slice(8)}.{t.slice(5, 7)}.
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {planMeds.map((m) =>
+                  m.zeiten.map((z, zi) => (
+                    <tr key={m.id + z}>
+                      <td className="p-2 whitespace-nowrap">
+                        {zi === 0 ? (
+                          <span className="font-medium">
+                            {m.name} <span className="text-slate-400">{m.staerke}</span>
+                          </span>
+                        ) : (
+                          <span className="text-slate-300">{m.name}</span>
+                        )}{" "}
+                        <span className="text-slate-500">{z}</span>
+                      </td>
+                      {tage.map((t) => {
+                        const s = statusZelle(m, z, t);
+                        return (
+                          <td
+                            key={t}
+                            className="p-1 text-center"
+                            style={{ background: farbe[s.art] }}
+                          >
+                            {s.art === "offen" ? (
+                              <button
+                                className="rounded border border-red-200 bg-white px-1.5 py-0.5 text-red-600 hover:bg-red-50"
+                                onClick={() => nachtragen(m.id, z, t)}
+                                title={WORTE.aktionen.nachtragen}
+                              >
+                                {s.label} ↺
+                              </button>
+                            ) : s.art === "bestaetigt" || s.art === "nachgetragen" ? (
+                              <button
+                                className="group rounded border border-transparent px-1.5 py-0.5 text-slate-600 hover:bg-red-100 hover:text-red-700"
+                                onClick={() => widerrufen(m.id, z, t)}
+                                title={WORTE.hinweise.widerrufen}
+                              >
+                                <span className="group-hover:hidden">{s.label}</span>
+                                <span className="hidden group-hover:inline">{WORTE.zustand.wiederOffen}</span>
+                              </button>
+                            ) : (
+                              <span className="text-slate-600">{s.label}</span>
+                            )}
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </CardContent>
+        </Card>
+      )}
+      {bedarfMeds.length > 0 && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base">Bei Bedarf (unregelmäßig)</CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-2">
+            <div className="overflow-x-auto">
+            <table className="w-full min-w-[560px] text-sm">
+              <thead>
+                <tr>
+                  <th className="p-2 text-left font-medium text-slate-500">Medikament</th>
+                  {tage.map((t) => (
+                    <th key={t} className="p-2 text-center font-medium whitespace-nowrap text-slate-500">
+                      {tagesname(t)}
+                      <br />
+                      {t.slice(8)}.{t.slice(5, 7)}.
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {bedarfMeds.map((m) => (
+                  <React.Fragment key={m.id}>
+                    <tr>
+                      <td className="p-2 whitespace-nowrap">
+                        <span className="font-medium">
+                          {m.name} <span className="text-slate-400">{m.staerke}</span>
+                        </span>
+                      </td>
+                      {tage.map((t) => {
+                        const vomTag = einnahmen.filter(
+                          (e) => e.medikamentId === m.id && e.datum === t
+                        );
+                        const stueck = vomTag.reduce((s: number, e: Einnahme) => s + (e.menge ?? 1), 0);
+                        const schluessel = m.id + "|" + t;
+                        return (
+                          <td
+                            key={t}
+                            className="p-1 text-center"
+                            style={{ background: vomTag.length > 0 ? "#f0fdf4" : "#f8fafc" }}
+                          >
+                            <button
+                              className="rounded border border-transparent px-1.5 py-0.5 font-medium text-slate-700 hover:border-slate-400"
+                              onClick={() =>
+                                setBedarfDetail(bedarfDetail === schluessel ? null : schluessel)
+                              }
+                              title={
+                                vomTag.length > 0
+                                  ? "Uhrzeiten: " +
+                                    vomTag
+                                      .map((e) => e.zeit + ((e.menge ?? 1) > 1 ? ` (${e.menge} St.)` : ""))
+                                      .join(", ")
+                                  : "an diesem Tag nicht eingenommen"
+                              }
+                            >
+                              {stueck > 0 ? stueck + "×" : "–"}
+                            </button>
+                          </td>
+                        );
+                      })}
+                    </tr>
+                    {bedarfDetail && bedarfDetail.startsWith(m.id + "|") && (
+                      <tr>
+                        <td colSpan={8} className="p-2 text-xs text-slate-500 bg-slate-50">
+                          <div className="font-medium text-slate-600">
+                            Uhrzeiten am {bedarfDetail.split("|")[1].slice(8)}.
+                            {bedarfDetail.split("|")[1].slice(5, 7)}.:
+                          </div>
+                          <div className="flex flex-wrap gap-2">
+                            {einnahmen
+                              .filter(
+                                (e) =>
+                                  e.medikamentId === m.id &&
+                                  e.datum === bedarfDetail.split("|")[1]
+                              )
+                              .map((e) => (
+                                <button
+                                  key={e.id}
+                                  className="rounded border border-slate-300 bg-white px-1.5 py-0.5 text-slate-600 hover:bg-red-100 hover:text-red-700"
+                                  title="Falsch eingetragen? Antippen macht diese Einnahme wieder rückgängig (Bestand wird erhöht)."
+                                  onClick={() =>
+                                    widerrufen(m.id, e.zeit, bedarfDetail.split("|")[1])
+                                  }
+                                >
+                                  {e.zeit}
+                                  {(e.menge ?? 1) > 1 ? ` (${e.menge} Stück)` : ""} ✕
+                                </button>
+                              ))}
+                            {einnahmen.filter(
+                              (e) =>
+                                e.medikamentId === m.id &&
+                                e.datum === bedarfDetail.split("|")[1]
+                            ).length === 0 && "–"}
+                          </div>
+                          <div className="mt-2 flex flex-wrap items-center gap-2">
+                            <span>Nachtragen:</span>
+                            <input
+                              type="text"
+                              value={bedarfZeit}
+                              onChange={(e: any) => setBedarfZeit(e.target.value)}
+                              placeholder="HH:MM"
+                              aria-label="Uhrzeit der Einnahme, z. B. 14:30"
+                              className="h-8 w-20 rounded-lg border border-slate-300 bg-white px-2 text-sm"
+                            />
+                            <input
+                              type="number"
+                              min={1}
+                              max={10}
+                              value={bedarfMenge}
+                              onChange={(e: any) => setBedarfMenge(e.target.value)}
+                              aria-label="Anzahl der Stück"
+                              className="h-8 w-14 rounded-lg border border-slate-300 px-2 text-sm"
+                            />
+                            <Button
+                              size="sm"
+                              onClick={() => {
+                                const n = normalisiereZeit(bedarfZeit);
+                                if (!n) {
+                                  setBedarfHinweis(
+                                    `"${
+                                      bedarfZeit || "(leer)"
+                                    }" ist keine Uhrzeit. Bitte im Format 14:30 angeben.`
+                                  );
+                                  return;
+                                }
+                                setBedarfHinweis(null);
+                                bedarfNachtragen(
+                                  m.id,
+                                  bedarfDetail.split("|")[1],
+                                  n,
+                                  Math.max(1, Math.min(10, Number(bedarfMenge) || 1))
+                                );
+                              }}
+                              title="Bedarfseinnahme für diesen Tag und diese Uhrzeit eintragen"
+                            >
+                              eintragen
+                            </Button>
+                            {bedarfHinweis && (
+                              <span className="text-red-600">{bedarfHinweis}</span>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    )}
+                  </React.Fragment>
+                ))}
+              </tbody>
+            </table>
+            </div>
+            <p className="text-xs text-slate-500">
+              Gezählt pro Tag: die eingenommenen Stück (grün), „–" = nicht
+              eingenommen. Antippen zeigt die Uhrzeiten und ein Formular zum
+              Nachtragen (Uhrzeit + Menge). Jede eingetragene Uhrzeit lässt sich
+              mit ✕ widerrufen. Die Woche lässt sich seitlich wischen (← →),
+              wenn der Bildschirm zu schmal ist.
+            </p>
+          </CardContent>
+        </Card>
+      )}
+    </div>
+  );
+}
+
+// ---------- Strichcode-Scan (PZN) ----------
+
+function ScanDialog({ onErkannt }: { onErkannt: (pzn: string) => void }) {
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const [status, setStatus] = useState<"bereit" | "laeuft" | "nichtVerfuegbar">("bereit");
+  const stopRef = useRef<(() => void) | null>(null);
+
+  const starten = async () => {
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: "environment" },
+      });
+      const detector = new (window as any).BarcodeDetector({
+        formats: ["code_128", "data_matrix", "qr_code", "ean_13"],
+      });
+      if (videoRef.current) {
+        videoRef.current.srcObject = stream;
+        await videoRef.current.play();
+      }
+      setStatus("laeuft");
+      let aktiv = true;
+      const loop = async () => {
+        while (aktiv) {
+          try {
+            const codes = await detector.detect(videoRef.current);
+            if (codes.length > 0) {
+              const pzn = pznAusCode(codes[0].rawValue);
+              if (pzn) {
+                aktiv = false;
+                onErkannt(pzn);
+                return;
+              }
+            }
+          } catch {
+            // Bild noch nicht bereit, weiterprobieren
+          }
+          await new Promise((r) => setTimeout(r, 250));
+        }
+      };
+      loop();
+      stopRef.current = () => {
+        aktiv = false;
+        stream.getTracks().forEach((t) => t.stop());
+      };
+    } catch {
+      setStatus("nichtVerfuegbar");
+    }
+  };
+
+  useEffect(() => {
+    return () => stopRef.current?.();
+  }, []);
+
+  return (
+    <div className="space-y-2">
+      <video
+        ref={videoRef}
+        className="w-full rounded-lg bg-slate-900"
+        style={{ display: status === "laeuft" ? "block" : "none", minHeight: 160 }}
+        muted
+        playsInline
+      />
+      {status === "bereit" && (
+        <Button onClick={starten} className="w-full">
+          Kamera starten und Packung scannen
+        </Button>
+      )}
+      {status === "laeuft" && (
+        <p className="text-xs text-slate-500">
+          Halte die Kamera auf den Strichcode der Packung (PZN, meist seitlich oder
+          hinten aufgedruckt) …
+        </p>
+      )}
+      {status === "nichtVerfuegbar" && (
+        <p className="text-xs text-red-600">
+          In dieser Umgebung ist kein Kamerazugriff möglich. Trage die PZN bitte
+          von Hand ein (steht auf der Packung neben "PZN").
+        </p>
+      )}
+    </div>
+  );
+}
+
+// ---------- Beobachtungstagebuch (pro Medikament) ----------
+
+function BeobachtungInline({
+  med,
+  beobachtungen,
+  beobachten,
+  aufZu,
+}: {
+  med: Medikament;
+  beobachtungen: Beobachtung[];
+  beobachten: (medikamentId: string, text: string) => void;
+  aufZu: () => void;
+}) {
+  const [text, setText] = useState("");
+  const eigene = beobachtungen
+    .filter((b) => b.medikamentId === med.id)
+    .sort((a, b) => b.datum.localeCompare(a.datum));
+
+  const absenden = () => {
+    if (!text.trim()) return;
+    beobachten(med.id, text.trim());
+    setText("");
+  };
+
+  return (
+    <div className="rounded-lg border border-slate-300 bg-white p-3 space-y-2">
+      <div className="flex items-center justify-between">
+        <span className="text-sm font-medium">Beobachtungen: {med.name}</span>
+        <button
+          onClick={aufZu}
+          className="rounded-lg border border-slate-300 px-2 py-1 text-xs text-slate-600 hover:bg-slate-100"
+        >
+          zuklappen ✕
+        </button>
+      </div>
+      <p className="text-xs text-slate-500">
+        Eigene Beobachtungen zur Einnahme, z. B. Verträglichkeit, Befinden oder
+        Auffälligkeiten – datiert, für das nächste Arztgespräch. Die App bewertet
+        nichts: Sie nimmt nur auf, was du erlebst.
+      </p>
+      <textarea
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+        placeholder="z. B. seit 3 Tagen leichter Schwindel am Morgen"
+        className="min-h-20 w-full rounded-lg border border-slate-300 bg-white p-2 text-sm"
+      />
+      <div className="flex flex-wrap gap-2">
+        <Button size="sm" onClick={absenden}>
+          Eintrag hinzufügen
+        </Button>
+      </div>
+      {eigene.length > 0 && (
+        <div className="space-y-1 border-t pt-2 max-h-40 overflow-y-auto">
+          {eigene.map((b) => (
+            <div key={b.id} className="text-sm">
+              <span className="text-slate-400">{b.datum}</span>{" "}
+              <span>{b.text}</span>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ---------- Ansicht: Medikamente erfassen ----------
+
+function Medikamente({
+  medikamente,
+  hinzufuegen,
+  aktualisieren,
+  absetzen,
+  loeschen,
+  beobachtungen,
+  beobachten,
+}: {
+  medikamente: Medikament[];
+  hinzufuegen: (m: Omit<Medikament, "id">) => void;
+  aktualisieren: (id: string, daten: Omit<Medikament, "id">) => void;
+  absetzen: (id: string) => void;
+  loeschen: (id: string) => void;
+  beobachtungen: Beobachtung[];
+  beobachten: (medikamentId: string, text: string) => void;
+}) {
+  const [bearbeiteId, setBearbeiteId] = useState<string | null>(null);
+  const [loeschFrage, setLoeschFrage] = useState<string | null>(null);
+  const [offeneBeobachtung, setOffeneBeobachtung] = useState<string | null>(null);
+  const [name, setName] = useState("");
+  const [pzn, setPzn] = useState("");
+  const [wirkstoff, setWirkstoff] = useState("");
+  const [form, setForm] = useState("Tablette");
+  const [staerke, setStaerke] = useState("");
+  const [hinweis, setHinweis] = useState("");
+  const [typ, setTyp] = useState<Typ>("Dauer");
+  const [zeitenRaw, setZeitenRaw] = useState("");
+  const [zeitFehler, setZeitFehler] = useState<string | null>(null);
+  const [bestand, setBestand] = useState("0");
+  const [packungstyp, setPackungstyp] = useState<NonNullable<Medikament["packungstyp"]>>("N2");
+  const [packStueck, setPackStueck] = useState("20");
+  const [warnschwelleIn, setWarnschwelleIn] = useState("5");
+  const [tform, setTform] = useState<Medikament["form"]>("");
+  const [bruchrille, setBruchrille] = useState<NonNullable<Medikament["bruchrille"]>>("keine");
+  const [farbe, setFarbe] = useState("");
+  const [praegung, setPraegung] = useState("");
+
+  const farben = [
+    { name: "weiß", hex: "#ffffff" },
+    { name: "hellgrau", hex: "#e2e8f0" },
+    { name: "gelb", hex: "#fde68a" },
+    { name: "beige", hex: "#f5f5dc" },
+    { name: "orange", hex: "#fed7aa" },
+    { name: "rosa", hex: "#fbcfe8" },
+    { name: "rot", hex: "#fca5a5" },
+    { name: "blau", hex: "#bfdbfe" },
+    { name: "grün", hex: "#bbf7d0" },
+    { name: "braun", hex: "#d6b896" },
+  ];
+
+  const felderLeeren = () => {
+    setName("");
+    setPzn("");
+    setWirkstoff("");
+    setForm("Tablette");
+    setStaerke("");
+    setHinweis("");
+    setTyp("Dauer");
+    setZeitenRaw("");
+    setZeitFehler(null);
+    setBestand("0");
+    setPackungstyp("N2");
+    setPackStueck("20");
+    setWarnschwelleIn("5");
+    setTform("");
+    setBruchrille("keine");
+    setFarbe("");
+    setPraegung("");
+  };
+
+  const bearbeitenStarten = (m: Medikament) => {
+    setBearbeiteId(m.id);
+    setName(m.name);
+    setPzn(m.pzn ?? "");
+    setWirkstoff(m.wirkstoff === m.name ? "" : m.wirkstoff);
+    setForm(m.darreichungsform);
+    setStaerke(m.staerke);
+    setHinweis(m.hinweis);
+    setTyp(m.typ);
+    setZeitenRaw(m.zeiten.join(", "));
+    setZeitFehler(null);
+    setBestand(String(m.bestand));
+    setPackungstyp(m.packungstyp ?? "N2");
+    setPackStueck(String(m.packungsgroesse));
+    setWarnschwelleIn(String(m.warnschwelle));
+    setTform(m.form);
+    setBruchrille(m.bruchrille ?? "keine");
+    setFarbe(m.farbe);
+    setPraegung(m.praegung);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  };
+
+  const abbrechen = () => {
+    setBearbeiteId(null);
+    setLoeschFrage(null);
+    felderLeeren();
+  };
+
+  const speichern = () => {
+    if (!name.trim()) return;
+    // "20,00", "20.00", "20-20" → "20:00", bevor am Komma getrennt wird
+    const zeitenNormiert = zeitenRaw.replace(/(\d{1,2})[.,-](\d{2})(?!\d)/g, "$1:$2");
+    const zeitTokens =
+      typ === "Bedarf" ? [] : zeitenNormiert.split(",").map((z) => z.trim()).filter(Boolean);
+    const zeiten: string[] = [];
+    for (const token of zeitTokens) {
+      const n = normalisiereZeit(token);
+      if (!n) {
+        setZeitFehler(`"${token}" ist keine gültige Uhrzeit. Bitte im Format 20:00 angeben.`);
+        return;
+      }
+      zeiten.push(n);
+    }
+    setZeitFehler(null);
+    const daten = {
+      name: name.trim(),
+      pzn: pzn.trim() || undefined,
+      bibliothek: Boolean(pzn.trim()),
+      wirkstoff: wirkstoff.trim() || name.trim(),
+      darreichungsform: form,
+      staerke: staerke.trim(),
+      hinweis: hinweis.trim(),
+      typ,
+      zeiten,
+      maxProTag: typ === "Bedarf" ? 3 : null,
+      bestand: Number(bestand) || 0,
+      packungsgroesse: Number(packStueck) || 20,
+      packungstyp,
+      warnschwelle: Number(warnschwelleIn) || 5,
+      form: tform,
+      farbe,
+      praegung: praegung.trim(),
+      bruchrille,
+    };
+    if (bearbeiteId) {
+      const alt = medikamente.find((m) => m.id === bearbeiteId);
+      aktualisieren(bearbeiteId, { ...daten, abgesetzt: alt?.abgesetzt });
+    } else {
+      hinzufuegen(daten);
+    }
+    felderLeeren();
+    setBearbeiteId(null);
+  };
+
+  return (
+    <div className="space-y-4">
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base">
+            {bearbeiteId ? "Medikament bearbeiten" : "Neues Medikament erfassen"}
+          </CardTitle>
+        </CardHeader>
+        <CardContent className="grid gap-3 sm:grid-cols-2">
+          {/* Live-Vorschau des Piktogramms: heller Kasten */}
+          <div className="sm:col-span-2 rounded-lg border-2 border-slate-400 bg-white p-3">
+            <div className="flex items-center gap-4">
+              <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-lg border border-dashed border-slate-400 bg-slate-50">
+                <TablettenIcon
+                  m={
+                    {
+                      name: name || "Neues Medikament",
+                      form: tform,
+                      farbe,
+                      praegung,
+                      bruchrille,
+                    } as Medikament
+                  }
+                />
+              </div>
+              <div className="text-xs text-slate-500">
+                <span className="mb-1 inline-block rounded bg-amber-200 px-2 py-0.5 text-[11px] font-semibold text-slate-800">
+                  Live-Vorschau
+                </span>
+                <div className="font-medium text-slate-700">
+                  {name || "Neues Medikament"}
+                </div>
+                <div className="mt-0.5">
+                  {[
+                    tform
+                      ? { rund: "rund", oval: "oval", lang: "länglich", kapselform: "Kapsel" }[tform]
+                      : "Form fehlt",
+                    bruchrille === "keine" ? "ohne Bruchrille" : bruchrille === "einfach" ? "einfache Bruchrille" : "Kreuzbruchrille",
+                    farbe
+                      ? farben.find((f) => f.hex === farbe)?.name ?? "Farbe"
+                      : "Farbe fehlt",
+                  ].join(" · ")}
+                </div>
+                <div>
+                  {praegung ? `Prägung: ${praegung}` : "Prägung optional"}
+                </div>
+              </div>
+            </div>
+          </div>
+          {/* Form als Piktogramm-Auswahl */}
+          <div className="space-y-1">
+            <Label>Form</Label>
+            <div className="flex flex-wrap gap-2">
+              {(
+                [
+                  ["rund", "rund"],
+                  ["oval", "oval"],
+                  ["lang", "länglich"],
+                  ["kapselform", "Kapsel"],
+                ] as const
+              ).map(([wert, label]) => (
+                <button
+                  key={wert}
+                  type="button"
+                  onClick={() => setTform(wert)}
+                  className={
+                    "flex flex-col items-center gap-1 rounded-lg border p-2 text-xs transition " +
+                    (tform === wert
+                      ? "border-slate-900 bg-slate-100 ring-2 ring-slate-900"
+                      : "border-slate-300 bg-white hover:border-slate-500")
+                  }
+                  aria-pressed={tform === wert}
+                >
+                  <TablettenIcon
+                    m={{ form: wert, farbe: "#e2e8f0", praegung: "", name: label } as Medikament}
+                  />
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+          {/* Bruchrille als Piktogramm-Auswahl */}
+          <div className="space-y-1">
+            <Label>Bruchrille (Teilbarkeit)</Label>
+            <div className="flex flex-wrap gap-2">
+              {(
+                [
+                  ["keine", "ohne Kerbe"],
+                  ["einfach", "einfache Rille"],
+                  ["kreuz", "Kreuzrille"],
+                ] as const
+              ).map(([wert, label]) => (
+                <button
+                  key={wert}
+                  type="button"
+                  onClick={() => setBruchrille(wert)}
+                  aria-pressed={bruchrille === wert}
+                  className={
+                    "flex flex-col items-center gap-1 rounded-lg border p-2 text-xs transition " +
+                    (bruchrille === wert
+                      ? "border-slate-900 bg-slate-100 ring-2 ring-slate-900"
+                      : "border-slate-300 bg-white hover:border-slate-500")
+                  }
+                >
+                  <TablettenIcon
+                    m={
+                      {
+                        form: "rund",
+                        farbe: "#e2e8f0",
+                        praegung: "",
+                        bruchrille: wert === "keine" ? undefined : wert,
+                        name: label,
+                      } as Medikament
+                    }
+                  />
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+          {/* Farbe als Farbfelder-Auswahl */}
+          <div className="space-y-1 sm:col-span-2">
+            <Label>Farbe</Label>
+            <div className="flex flex-wrap gap-2">
+              {farben.map((f) => (
+                <button
+                  key={f.hex}
+                  type="button"
+                  onClick={() => setFarbe(f.hex)}
+                  title={f.name}
+                  aria-pressed={farbe === f.hex}
+                  className={
+                    "h-9 w-9 rounded-lg border transition " +
+                    (farbe === f.hex
+                      ? "border-slate-900 ring-2 ring-slate-900 ring-offset-2"
+                      : "border-slate-400 hover:border-slate-500")
+                  }
+                  style={{ background: f.hex }}
+                />
+              ))}
+            </div>
+          </div>
+          <div className="space-y-1 sm:col-span-2">
+            <Label htmlFor="m-pzn">Strichcode / PZN (optional)</Label>
+            <div className="flex gap-2">
+              <Input
+                id="m-pzn"
+                value={pzn}
+                onChange={(e) => setPzn(e.target.value)}
+                placeholder="PZN von der Packung, z. B. 1234567"
+              />
+              <Dialog>
+                <DialogTrigger asChild>
+                  <Button variant="outline">Scannen</Button>
+                </DialogTrigger>
+                <DialogContent>
+                  <DialogHeader>
+                    <DialogTitle>Strichcode scannen</DialogTitle>
+                  </DialogHeader>
+                  <ScanDialog
+                    onErkannt={(p) => {
+                      setPzn(p);
+                      const bekannt = medikamente.find((m) => m.pzn === p);
+                      if (bekannt) {
+                        setName(bekannt.name);
+                        setWirkstoff(bekannt.wirkstoff);
+                        setForm(bekannt.darreichungsform);
+                        setStaerke(bekannt.staerke);
+                        setTform(bekannt.form);
+                        setFarbe(bekannt.farbe);
+                        setPraegung(bekannt.praegung);
+                      }
+                    }}
+                  />
+                  {medikamente.some((m) => m.pzn) && (
+                    <p className="text-xs text-slate-500">
+                      Bereits erfasste PZN werden automatisch erkannt und alle
+                      Felder werden daraus ausgefüllt (eigene Scan-Bibliothek).
+                    </p>
+                  )}
+                </DialogContent>
+              </Dialog>
+            </div>
+          </div>
+          <div className="space-y-1">
+            <Label htmlFor="m-name">Name *</Label>
+            <Input
+              id="m-name"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="z. B. Cetirizin"
+            />
+          </div>
+          <div className="space-y-1">
+            <Label htmlFor="m-wirkstoff">Wirkstoff</Label>
+            <Input
+              id="m-wirkstoff"
+              value={wirkstoff}
+              onChange={(e) => setWirkstoff(e.target.value)}
+              placeholder="optional"
+            />
+          </div>
+          <div className="space-y-1">
+            <Label>Darreichungsform</Label>
+            <Select value={form} onValueChange={setForm}>
+              <SelectTrigger>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {["Tablette", "Schmelztablette", "Filmtablette", "Tropfen", "Kapsel", "Spritze", "Salbe"].map((f) => (
+                  <SelectItem key={f} value={f}>
+                    {f}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+          <div className="space-y-1">
+            <Label htmlFor="m-staerke">Stärke</Label>
+            <Input
+              id="m-staerke"
+              value={staerke}
+              onChange={(e) => setStaerke(e.target.value)}
+              placeholder="z. B. 10 mg"
+            />
+          </div>
+          <div className="space-y-1">
+            <Label>Typ</Label>
+            <Select value={typ} onValueChange={(v) => setTyp(v as Typ)}>
+              <SelectTrigger>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="Dauer">Dauermedikation</SelectItem>
+                <SelectItem value="Bedarf">Bedarfsmedikation</SelectItem>
+                <SelectItem value="Befristet">Befristete Einnahme</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+          <div className="space-y-1">
+            <Label htmlFor="m-zeiten">
+              Einnahmezeiten {typ === "Bedarf" ? "(entfällt bei Bedarf)" : "*"}
+            </Label>
+            <Input
+              id="m-zeiten"
+              value={zeitenRaw}
+              onChange={(e) => {
+                setZeitenRaw(e.target.value);
+                setZeitFehler(null);
+              }}
+              placeholder="08:00, 20:00 (auch 800 oder 2000 möglich)"
+              disabled={typ === "Bedarf"}
+            />
+            {zeitFehler && (
+              <p className="text-xs font-medium text-red-600">{zeitFehler}</p>
+            )}
+          </div>
+          <div className="space-y-1 sm:col-span-2">
+            <Label htmlFor="m-hinweis">Einnahmehinweis</Label>
+            <Input
+              id="m-hinweis"
+              value={hinweis}
+              onChange={(e) => setHinweis(e.target.value)}
+              placeholder="z. B. zum Frühstück, nicht mit Grapefruitsaft"
+            />
+          </div>
+          <div className="space-y-1">
+            <Label htmlFor="m-bestand">Aktueller Bestand (Stück)</Label>
+            <Input
+              id="m-bestand"
+              value={bestand}
+              onChange={(e) => setBestand(e.target.value)}
+              placeholder="z. B. 30"
+            />
+          </div>
+          <div className="space-y-1">
+            <Label>Packungsgröße (Kategorie)</Label>
+            <Select value={packungstyp} onValueChange={(v) => setPackungstyp(v as NonNullable<Medikament["packungstyp"]>)}>
+              <SelectTrigger>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="N1">N1 (Kleinpackung)</SelectItem>
+                <SelectItem value="N2">N2 (Mittelpackung)</SelectItem>
+                <SelectItem value="N3">N3 (Großpackung)</SelectItem>
+                <SelectItem value="Sonstige">Sonstige</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+          <div className="space-y-1">
+            <Label htmlFor="m-packstueck">Stück pro Packung</Label>
+            <Input
+              id="m-packstueck"
+              value={packStueck}
+              onChange={(e) => setPackStueck(e.target.value)}
+              placeholder="z. B. 96"
+            />
+          </div>
+          <div className="space-y-1">
+            <Label htmlFor="m-warn">Warnschwelle (Stück)</Label>
+            <Input
+              id="m-warn"
+              value={warnschwelleIn}
+              onChange={(e) => setWarnschwelleIn(e.target.value)}
+              placeholder="z. B. 10"
+            />
+          </div>
+          <div className="space-y-1">
+            <Label htmlFor="m-praegung">Prägung / Aufdruck</Label>
+            <Input
+              id="m-praegung"
+              value={praegung}
+              onChange={(e) => setPraegung(e.target.value)}
+              placeholder='z. B. "10", "GT 0.8"'
+            />
+          </div>
+          <div className="flex items-end gap-2 sm:col-span-2">
+            <Button onClick={speichern} className="w-full">
+              {bearbeiteId ? "Änderungen speichern" : "Hinzufügen"}
+            </Button>
+            {bearbeiteId && (
+              <Button variant="outline" onClick={abbrechen} className="w-full">
+                Abbrechen
+              </Button>
+            )}
+          </div>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base">Alle Medikamente</CardTitle>
+        </CardHeader>
+        <CardContent>
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Name</TableHead>
+                <TableHead>Erkennung</TableHead>
+                <TableHead>Stärke</TableHead>
+                <TableHead>Typ</TableHead>
+                <TableHead>Zeiten</TableHead>
+                <TableHead>Beobachtungen</TableHead>
+                <TableHead>Aktionen</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {medikamente.map((m) => (
+                <React.Fragment key={m.id}>
+                <TableRow className={m.abgesetzt ? "opacity-60" : ""}>
+                  <TableCell className="font-medium">
+                    {m.name}
+                    {m.abgesetzt && (
+                      <Badge variant="outline" className="ml-2 border-slate-400 text-slate-500">
+                        abgesetzt
+                      </Badge>
+                    )}
+                  </TableCell>
+                  <TableCell>
+                    <div className="flex items-center gap-2">
+                      <TablettenIcon m={m} />
+                      <span className="text-xs text-slate-500">
+                        {m.form || "–"}
+                        {m.praegung ? ` · ${m.praegung}` : ""}
+                      </span>
+                    </div>
+                  </TableCell>
+                  <TableCell>{m.staerke}</TableCell>
+                  <TableCell>
+                    <Badge variant={m.typ === "Bedarf" ? "secondary" : "outline"}>
+                      {m.typ}
+                    </Badge>
+                  </TableCell>
+                  <TableCell>{m.zeiten.length ? m.zeiten.join(", ") : "bei Bedarf"}</TableCell>
+                  <TableCell>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() =>
+                        setOffeneBeobachtung(offeneBeobachtung === m.id ? null : m.id)
+                      }
+                      title="Beobachtungen anzeigen und ergänzen"
+                    >
+                      Beobachtung
+                      {beobachtungen.filter((b) => b.medikamentId === m.id).length > 0 && (
+                        <span className="ml-1 rounded-full bg-slate-900 px-1.5 text-[10px] text-white">
+                          {beobachtungen.filter((b) => b.medikamentId === m.id).length}
+                        </span>
+                      )}
+                    </Button>
+                  </TableCell>
+                  <TableCell>
+                    <div className="flex flex-wrap gap-1">
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => bearbeitenStarten(m)}
+                        title="Alle Angaben dieses Medikaments ändern"
+                      >
+                        Bearbeiten
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => absetzen(m.id)}
+                        title={
+                          m.abgesetzt
+                            ? "Wieder in den aktiven Plan aufnehmen"
+                            : "Aus dem Plan nehmen, Geschichte bleibt erhalten"
+                        }
+                      >
+                        {m.abgesetzt ? "Wieder aufnehmen" : "Absetzen"}
+                      </Button>
+                      {loeschFrage === m.id ? (
+                        <Button
+                          size="sm"
+                          className="bg-red-600 hover:bg-red-700"
+                          onClick={() => {
+                            loeschen(m.id);
+                            setLoeschFrage(null);
+                            if (bearbeiteId === m.id) {
+                              setBearbeiteId(null);
+                              felderLeeren();
+                            }
+                          }}
+                          title="Endgültig löschen – auch alle Einnahmen und Beobachtungen"
+                        >
+                          Wirklich löschen?
+                        </Button>
+                      ) : (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="border-red-200 text-red-600 hover:bg-red-50"
+                          onClick={() => setLoeschFrage(m.id)}
+                          title="Löschen (mit Sicherheitsfrage)"
+                        >
+                          Löschen
+                        </Button>
+                      )}
+                    </div>
+                  </TableCell>
+                </TableRow>
+                {offeneBeobachtung === m.id && (
+                  <TableRow>
+                    <TableCell colSpan={7} className="bg-slate-50 p-3">
+                      <BeobachtungInline
+                        med={m}
+                        beobachtungen={beobachtungen}
+                        beobachten={beobachten}
+                        aufZu={() => setOffeneBeobachtung(null)}
+                      />
+                    </TableCell>
+                  </TableRow>
+                )}
+                </React.Fragment>
+              ))}
+            </TableBody>
+          </Table>
+        </CardContent>
+      </Card>
+    </div>
+  );
+}
+
+// ---------- Ansicht: Bestand ----------
+
+function Bestand({
+  medikamente,
+  auffuellen,
+  bedarfEinnahme,
+}: {
+  medikamente: Medikament[];
+  auffuellen: (id: string) => void;
+  bedarfEinnahme: (m: Medikament, menge: number) => void;
+}) {
+  const [mengen, setMengen] = useState<Record<string, string>>({});
+  const nachkaufen = medikamente.filter((m) => m.bestand <= m.warnschwelle && !m.abgesetzt);
+  return (
+    <div className="space-y-4">
+      {nachkaufen.length > 0 && (
+        <Card className="border-amber-300 bg-amber-50">
+          <CardHeader className="pb-2">
+            <CardTitle className="text-base">Nachkaufen empfohlen</CardTitle>
+          </CardHeader>
+          <CardContent className="text-sm">
+            {nachkaufen.map((m) => (
+              <div key={m.id}>
+                {m.name}: nur noch {m.bestand} Stück (Warnschwelle {m.warnschwelle})
+              </div>
+            ))}
+            <p className="mt-2 text-xs text-slate-600">
+              In der echten App: E-Mail-Vorlage an die Leine-Apotheke vor Ort
+              oder Anruf-Link.
+            </p>
+          </CardContent>
+        </Card>
+      )}
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base">Bestandsübersicht</CardTitle>
+        </CardHeader>
+        <CardContent className="p-0">
+          <div className="max-h-[420px] overflow-auto">
+            <Table>
+              <TableHeader className="sticky top-0 z-10 bg-white shadow-[0_1px_0_0_#e2e8f0]">
+                <TableRow>
+                <TableHead className="whitespace-nowrap text-sm font-semibold text-slate-800">
+                  Medikament
+                </TableHead>
+                <TableHead className="whitespace-nowrap text-sm font-semibold text-slate-800">
+                  Bestand (Stück)
+                </TableHead>
+                <TableHead className="whitespace-nowrap text-sm font-semibold text-slate-800">
+                  Warnschwelle (Stück)
+                </TableHead>
+                <TableHead className="whitespace-nowrap text-sm font-semibold text-slate-800">
+                  Packung
+                </TableHead>
+                <TableHead className="whitespace-nowrap text-sm font-semibold text-slate-800">
+                  Status
+                </TableHead>
+                <TableHead className="whitespace-nowrap text-right text-sm font-semibold text-slate-800">
+                  Aktionen
+                </TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {medikamente.map((m) => (
+                <TableRow key={m.id}>
+                  <TableCell className="font-medium">
+                    {m.name}
+                    <div className="text-xs font-normal text-slate-400">
+                      {m.staerke ? `${m.staerke} · ` : ""}
+                      {m.darreichungsform}
+                    </div>
+                  </TableCell>
+                  <TableCell>{m.bestand}</TableCell>
+                  <TableCell>{m.warnschwelle}</TableCell>
+                  <TableCell>
+                    {m.packungstyp ? `${m.packungstyp} · ` : ""}
+                    {m.packungsgroesse} Stück
+                  </TableCell>
+                  <TableCell>
+                    {m.bestand <= m.warnschwelle ? (
+                      <Badge className="bg-amber-500">nachkaufen</Badge>
+                    ) : (
+                      <Badge variant="outline">ok</Badge>
+                    )}
+                  </TableCell>
+                  <TableCell className="text-right">
+                    <div className="flex justify-end gap-2">
+                      {m.typ === "Bedarf" && m.maxProTag !== null && (
+                        <span className="flex items-center gap-1">
+                          <input
+                            type="number"
+                            min={1}
+                            max={10}
+                            value={mengen[m.id] ?? "1"}
+                            onChange={(e: any) =>
+                              setMengen((cur: Record<string, string>) => ({
+                                ...cur,
+                                [m.id]: e.target.value,
+                              }))
+                            }
+                            aria-label="Anzahl der eingenommenen Stück"
+                            className="h-8 w-14 rounded-lg border border-slate-300 px-2 text-sm"
+                          />
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => bedarfEinnahme(m, Number(mengen[m.id] ?? "1") || 1)}
+                            title="Diese Anzahl jetzt als eingenommen eintragen"
+                          >
+                            eingenommen
+                          </Button>
+                        </span>
+                      )}
+                      <Button size="sm" variant="outline" onClick={() => auffuellen(m.id)}>
+                        +{m.packungsgroesse} {m.packungstyp ? `(${m.packungstyp})` : ""}
+                      </Button>
+                    </div>
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+            </Table>
+          </div>
+          <p className="mt-3 px-4 pb-2 text-xs text-slate-500">
+            Der Bestand reduziert sich automatisch bei jeder eingetragenen Einnahme
+            im Tagesplan. Die Überschriften bleiben beim Scrollen stehen.
+          </p>
+        </CardContent>
+      </Card>
+    </div>
+  );
+}
+
+// ---------- App ----------
+
+// ---------- Lokale Speicherung (localStorage) ----------
+
+const LS_KEY = "medikamenten-app-v1";
+
+interface Gespeichert {
+  medikamente: Medikament[];
+  einnahmen: Einnahme[];
+  beobachtungen?: Beobachtung[];
+}
+
+function laden(): Gespeichert | null {
+  try {
+    const raw = window.localStorage.getItem(LS_KEY);
+    if (!raw) return null;
+    const g = JSON.parse(raw) as Gespeichert;
+    if (!Array.isArray(g.medikamente) || !Array.isArray(g.einnahmen)) return null;
+    return g;
+  } catch {
+    return null;
+  }
+}
+
+function speichern(g: Gespeichert) {
+  try {
+    window.localStorage.setItem(LS_KEY, JSON.stringify(g));
+  } catch {
+    // Speicher nicht verfügbar (z. B. private Vorschau-Umgebung): im Speicher weiterlaufen
+  }
+}
+
+function App() {
+  const initial = useMemo(() => laden(), []);
+  const [medikamente, setMedikamente] = useState(
+    initial?.medikamente?.length ? initial.medikamente : seedMedikamente
+  );
+  const [einnahmen, setEinnahmen] = useState<Einnahme[]>(initial?.einnahmen ?? []);
+  const [beobachtungen, setBeobachtungen] = useState<Beobachtung[]>(
+    initial?.beobachtungen ?? []
+  );
+  // ---------- Design-Skin: Tag / Nacht / Auto (wie Handy) ----------
+  // Der Prototyp läuft nur im hellen Design.
+  // Tag/Nacht-Skins bleiben im Konzept für die native App geplant
+  // (echte Farbpaletten statt Invertierung).
+  const [menueOffen, setMenueOffen] = useState(false);
+
+  const beobachten = (medikamentId: string, text: string) => {
+    setBeobachtungen((cur) => [
+      ...cur,
+      { id: uuidv4(), medikamentId, datum: heuteISO(), text },
+    ]);
+  };
+
+  // Bei jeder Änderung speichern
+  useEffect(() => {
+    speichern({ medikamente, einnahmen, beobachtungen });
+  }, [medikamente, einnahmen, beobachtungen]);
+
+  const bestaetigen = (
+    medikamentId: string,
+    zeit: string,
+    datum: string = heuteISO(),
+    status: Einnahme["status"] = "bestaetigt",
+    menge: number = 1
+  ) => {
+    if (
+      einnahmen.some((e) => e.medikamentId === medikamentId && e.zeit === zeit && e.datum === datum)
+    )
+      return;
+    setEinnahmen((cur) => [
+      ...cur,
+      { id: uuidv4(), medikamentId, datum, zeit, status, menge },
+    ]);
+    setMedikamente((cur) =>
+      cur.map((m) =>
+        m.id === medikamentId ? { ...m, bestand: Math.max(0, m.bestand - menge) } : m
+      )
+    );
+  };
+
+  const widerrufen = (medikamentId: string, zeit: string, datum: string) => {
+    const eintrag = einnahmen.find(
+      (e) => e.medikamentId === medikamentId && e.zeit === zeit && e.datum === datum
+    );
+    const menge = eintrag?.menge ?? 1;
+    setEinnahmen((cur) =>
+      cur.filter(
+        (e) => !(e.medikamentId === medikamentId && e.zeit === zeit && e.datum === datum)
+      )
+    );
+    setMedikamente((cur) =>
+      cur.map((m) =>
+        m.id === medikamentId
+          ? { ...m, bestand: m.bestand + menge }
+          : m
+      )
+    );
+  };
+
+  const hinzufuegen = (m: Omit<Medikament, "id">) => {
+    setMedikamente((cur) => [...cur, { ...m, id: uuidv4() }]);
+  };
+
+  const aktualisieren = (id: string, daten: Omit<Medikament, "id">) => {
+    setMedikamente((cur) => cur.map((x) => (x.id === id ? { ...daten, id } : x)));
+  };
+
+  const absetzen = (id: string) => {
+    setMedikamente((cur) =>
+      cur.map((x) => (x.id === id ? { ...x, abgesetzt: !x.abgesetzt } : x))
+    );
+  };
+
+  const loeschen = (id: string) => {
+    setMedikamente((cur) => cur.filter((x) => x.id !== id));
+    setEinnahmen((cur) => cur.filter((e) => e.medikamentId !== id));
+    setBeobachtungen((cur) => cur.filter((b) => b.medikamentId !== id));
+  };
+
+  const bedarfNachtragen = (
+    medikamentId: string,
+    datum: string,
+    zeit: string,
+    menge: number
+  ) => {
+    bestaetigen(medikamentId, zeit, datum, "nachgetragen", menge);
+  };
+
+  const bedarfEinnahme = (m: Medikament, menge: number = 1, zeit?: string) => {
+    const d = new Date();
+    const hm =
+      zeit ??
+      String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0");
+    bestaetigen(m.id, hm, heuteISO(), "bestaetigt", Math.max(1, Math.min(10, menge)));
+  };
+
+  const auffuellen = (id: string) => {
+    setMedikamente((cur) =>
+      cur.map((m) => (m.id === id ? { ...m, bestand: m.bestand + m.packungsgroesse } : m))
+    );
+  };
+
+  const linkClass = (active: boolean) =>
+    [
+      "rounded-lg px-3 py-2 text-sm font-medium transition block",
+      active ? "bg-slate-900 text-white" : "text-slate-600 hover:bg-slate-100",
+    ].join(" ");
+
+  return (
+    <MemoryRouter initialEntries={["/heute"]}>
+      <div className="min-h-screen bg-slate-100 p-4 sm:p-6">
+        <div className="mx-auto max-w-4xl space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h1 className="text-xl font-semibold">Meine Medikamente</h1>
+            <div className="flex items-center gap-2">
+              <Badge variant="outline">MVP-Prototyp 0.2</Badge>
+              <button
+                onClick={() => setMenueOffen((o) => !o)}
+                aria-label="Menü öffnen/schließen"
+                aria-expanded={menueOffen}
+                className="rounded-lg border border-slate-300 bg-white p-2 hover:bg-slate-100"
+              >
+                <svg width="18" height="14" viewBox="0 0 18 14" aria-hidden="true">
+                  <line x1="0" y1="1" x2="18" y2="1" stroke="currentColor" strokeWidth="2" />
+                  <line x1="0" y1="7" x2="18" y2="7" stroke="currentColor" strokeWidth="2" />
+                  <line x1="0" y1="13" x2="18" y2="13" stroke="currentColor" strokeWidth="2" />
+                </svg>
+              </button>
+            </div>
+          </div>
+          <div className="space-y-4">
+            {menueOffen && (
+              <Card className="border-slate-300 shadow-lg">
+                <CardContent className="flex flex-col gap-1 p-2">
+                  {(
+                    [
+                      ["/heute", "Heute"],
+                      ["/medikamente", "Medikamente"],
+                      ["/verlauf", "Verlauf"],
+                      ["/bestand", "Bestand"],
+                    ] as const
+                  ).map(([ziel, label]) => (
+                    <NavLink
+                      key={ziel}
+                      to={ziel}
+                      onClick={() => setMenueOffen(false)}
+                      className={({ isActive }) => linkClass(isActive)}
+                    >
+                      {label}
+                    </NavLink>
+                  ))}
+                </CardContent>
+              </Card>
+            )}
+            <Card>
+              <CardContent className="p-4 sm:p-6">
+                <Routes>
+                  <Route
+                    path="/heute"
+                    element={
+                      <Heute
+                        medikamente={medikamente}
+                        einnahmen={einnahmen}
+                        bestaetigen={bestaetigen}
+                        widerrufen={widerrufen}
+                        bedarfEinnahme={bedarfEinnahme}
+                      />
+                    }
+                  />
+                  <Route
+                    path="/verlauf"
+                    element={
+                      <Verlauf
+                        medikamente={medikamente}
+                        einnahmen={einnahmen}
+                        nachtragen={(id, z, d) => bestaetigen(id, z, d, "nachgetragen")}
+                        widerrufen={widerrufen}
+                        bedarfNachtragen={bedarfNachtragen}
+                      />
+                    }
+                  />
+                  <Route
+                    path="/medikamente"
+                    element={
+                      <Medikamente
+                        medikamente={medikamente}
+                        hinzufuegen={hinzufuegen}
+                        aktualisieren={aktualisieren}
+                        absetzen={absetzen}
+                        loeschen={loeschen}
+                        beobachtungen={beobachtungen}
+                        beobachten={beobachten}
+                      />
+                    }
+                  />
+                  <Route
+                    path="/bestand"
+                    element={
+                      <Bestand
+                        medikamente={medikamente}
+                        auffuellen={auffuellen}
+                        bedarfEinnahme={bedarfEinnahme}
+                      />
+                    }
+                  />
+                </Routes>
+              </CardContent>
+            </Card>
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-xs text-slate-400">
+              Prototyp: Änderungen werden lokal im Browser gespeichert. Kein
+              Medizinprodukt, keine medizinische Beratung.
+            </p>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                setMedikamente(seedMedikamente);
+                setEinnahmen([]);
+                setBeobachtungen([]);
+              }}
+            >
+              Demodaten zurücksetzen
+            </Button>
+          </div>
+        </div>
+      </div>
+    </MemoryRouter>
+  );
+}
+
+// ---------- Start im Browser ----------
+const __root = document.getElementById("root");
+if (__root) {
+  ReactDOM.createRoot(__root).render(<App />);
+}
+</script>
+<script>
+  if ("serviceWorker" in navigator && location.protocol.startsWith("http")) {
+    navigator.serviceWorker.register("./service-worker.js");
+  }
+</script>
+</body>
+</html>
